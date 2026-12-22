@@ -5,26 +5,10 @@
 import { cloneState, applyMove, getLegalMoves, getMarble, isEmptyRing, computeStabilizer } from './rules.js';
 import { key, parseKey, DIRECTIONS, transformKey } from './hex.js';
 
-// maxDepth is in plies (one player's move each). depth 1 is blind to the
-// opponent's reply and WILL blunder marbles away for nothing - every level
-// above Beginner needs at least depth 2 to see "they can just capture that
-// back". noise is added only to the final root-move scores (after search),
-// so it should stay small relative to real material swings (losing a marble
-// for nothing is worth several points) or it starts picking bad moves again.
-export const LEVELS = [
-  null, // 1-indexed for readability
-  { id: 1, name: 'Beginner', mode: 'random' },
-  { id: 2, name: 'Easy', maxDepth: 2, maxBranch: 24, noise: 0.3, timeMs: 700 },
-  { id: 3, name: 'Medium', maxDepth: 4, maxBranch: 14, noise: 0.12, timeMs: 1600 },
-  { id: 4, name: 'Hard', maxDepth: 5, maxBranch: 10, noise: 0.04, timeMs: 2300 },
-  { id: 5, name: 'Expert', maxDepth: 7, maxBranch: 8, noise: 0, timeMs: 3000 },
-];
-
 const WIN_SCORE = 1_000_000;
 
 // Every number the evaluator uses is exposed here as a tunable weight.
-// DEFAULT_WEIGHTS reproduces the original hardcoded formula exactly (the 5
-// difficulty levels below always use this unless told otherwise), but the
+// DEFAULT_WEIGHTS reproduces the original hardcoded formula exactly. The
 // search engine threads `weights` through everywhere so experiments (see
 // scripts/lab/) can supply their own without duplicating the engine.
 export const DEFAULT_WEIGHTS = Object.freeze({
@@ -36,6 +20,32 @@ export const DEFAULT_WEIGHTS = Object.freeze({
   balanceWeight: 0, // reward even progress across all 3 colors (off by default)
   aggressionWeight: 0, // reward raw capture volume regardless of color (off by default)
 });
+
+// scripts/lab/'s "Materialist" self-tuned white's weight from a seed of 5.00
+// down to 4.78 over 5 rounds of self-play hill-climbing, then won the
+// 5-algorithm round robin outright. That result is corroborated by the
+// independent 1000-game Level-5 self-play benchmark, which (with both the
+// tie-breaking and opening-bias bugs fixed) found white to be the real
+// winner/loser differentiator (+1.49 avg captured gap) while grey and black
+// were both noise (+0.04 / +0.03) - see HEURISTICS.md §3-4. Applied to the
+// "smart" levels (Medium and up); Easy keeps the untuned baseline so the
+// three difficulty tiers above Beginner still read as a real progression.
+export const TUNED_WEIGHTS = Object.freeze({ ...DEFAULT_WEIGHTS, w: 4.78 });
+
+// maxDepth is in plies (one player's move each). depth 1 is blind to the
+// opponent's reply and WILL blunder marbles away for nothing - every level
+// above Beginner needs at least depth 2 to see "they can just capture that
+// back". noise is added only to the final root-move scores (after search),
+// so it should stay small relative to real material swings (losing a marble
+// for nothing is worth several points) or it starts picking bad moves again.
+export const LEVELS = [
+  null, // 1-indexed for readability
+  { id: 1, name: 'Beginner', mode: 'random' },
+  { id: 2, name: 'Easy', maxDepth: 2, maxBranch: 24, noise: 0.3, timeMs: 700, weights: DEFAULT_WEIGHTS },
+  { id: 3, name: 'Medium', maxDepth: 4, maxBranch: 14, noise: 0.12, timeMs: 1600, weights: TUNED_WEIGHTS },
+  { id: 4, name: 'Hard', maxDepth: 5, maxBranch: 10, noise: 0.04, timeMs: 2300, weights: TUNED_WEIGHTS },
+  { id: 5, name: 'Expert', maxDepth: 7, maxBranch: 8, noise: 0, timeMs: 3000, weights: TUNED_WEIGHTS },
+];
 
 function marbleValue(c, weights) {
   let v = c.w * weights.w + c.g * weights.g + c.b * weights.b;
@@ -399,13 +409,12 @@ export function getAIMoveWithConfig(state, cfg, weights = DEFAULT_WEIGHTS) {
 }
 
 // Returns the chosen move (synchronously; search is time-boxed so this stays
-// responsive). `level` is 1-5. `weights` defaults to the production
-// evaluator; experiments (scripts/lab/) can pass their own without
-// affecting the 5 difficulty levels used by the actual game UI.
-export function getAIMove(state, level, weights = DEFAULT_WEIGHTS) {
+// responsive). `level` is 1-5, each using its configured weights (see
+// LEVELS above) unless `weights` is passed explicitly to override it.
+export function getAIMove(state, level, weights) {
   const cfg = LEVELS[level];
   if (!cfg) throw new Error(`Unknown AI level: ${level}`);
-  return getAIMoveWithConfig(state, cfg, weights);
+  return getAIMoveWithConfig(state, cfg, weights ?? cfg.weights ?? DEFAULT_WEIGHTS);
 }
 
 export function getLevelName(level) {
