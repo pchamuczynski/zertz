@@ -132,6 +132,15 @@ function quickRank(state, moves, weights) {
   });
 }
 
+function shuffled(arr) {
+  const out = [...arr];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 function hexDist(keyA, keyB) {
   const [aq, ar] = keyA.split(',').map(Number);
   const [bq, br] = keyB.split(',').map(Number);
@@ -159,7 +168,11 @@ function pickCandidates(state, moves, limit, weights) {
     return ranked.map((r) => r.move);
   }
   if (moves[0].type === 'capture') {
-    const ranked = quickRank(state, moves, weights);
+    // Shuffle before ranking: with many moves tied at the same score (very
+    // common - see absoluteEval's comment), a plain stable sort would always
+    // keep whichever happened to come first in generation order, silently
+    // biasing which candidates even survive truncation to be deep-searched.
+    const ranked = quickRank(state, shuffled(moves), weights);
     ranked.sort((a, b) => b.rank - a.rank);
     return ranked.slice(0, limit).map((r) => r.move);
   }
@@ -175,7 +188,7 @@ function pickCandidates(state, moves, limit, weights) {
     g.removals.push(m.remove);
   }
 
-  const reps = [...byAt.values()].map((g) => g.rep);
+  const reps = shuffled([...byAt.values()].map((g) => g.rep));
   const ranked = quickRank(state, reps, weights);
   ranked.sort((a, b) => b.rank - a.rank);
   const topAts = ranked.slice(0, limit).map((r) => r.move.at);
@@ -278,11 +291,19 @@ export function searchRootMoves(state, depth, maxBranch, deadline, weights = DEF
   if (symmetry) {
     // Representatives are already a curated, pre-collapsed set (one per
     // symmetry orbit) - rank them directly with quickRank, which keeps the
-    // original object references intact. pickCandidates's at-grouping path
-    // *reconstructs* new move objects, which would break the identity match
-    // the expansion step below relies on to fan a score back out to a
-    // representative's whole orbit.
-    const ranked = quickRank(state, symmetry.reps, weights);
+    // original object references intact (shuffled() only reorders, it
+    // doesn't clone - identity survives for the expansion step below, which
+    // relies on it to fan a score back out to a representative's whole
+    // orbit). pickCandidates's at-grouping path *reconstructs* new move
+    // objects instead, which would break that identity match.
+    // Shuffling before ranking matters a lot here specifically: on the
+    // pristine opening board every orbit ties at score 0, so without it,
+    // rootLimit would always truncate to the first ~20 orbits in Map
+    // insertion order - which, because moves are generated color-major,
+    // meant the engine's first move was 100% white, 100% on the outer ring,
+    // every single game, despite every color/location being geometrically
+    // equal in value.
+    const ranked = quickRank(state, shuffled(symmetry.reps), weights);
     ranked.sort((a, b) => b.rank - a.rank);
     candidates = ranked.slice(0, rootLimit).map((r) => r.move);
   } else {
