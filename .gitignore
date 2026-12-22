@@ -3,3 +3,4 @@ node_modules/
 *.jsonl
 .DS_Store
 .ccdiffs/
+lab-report.json

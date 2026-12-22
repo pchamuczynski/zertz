@@ -22,18 +22,61 @@ export const LEVELS = [
 
 const WIN_SCORE = 1_000_000;
 
-function marbleValue(c) {
-  let v = c.w * 3 + c.g * 2 + c.b * 1;
-  v += Math.pow(c.w / 4, 2) * 5;
-  v += Math.pow(c.g / 5, 2) * 5;
-  v += Math.pow(c.b / 6, 2) * 5;
+// Every number the evaluator uses is exposed here as a tunable weight.
+// DEFAULT_WEIGHTS reproduces the original hardcoded formula exactly (the 5
+// difficulty levels below always use this unless told otherwise), but the
+// search engine threads `weights` through everywhere so experiments (see
+// scripts/lab/) can supply their own without duplicating the engine.
+export const DEFAULT_WEIGHTS = Object.freeze({
+  w: 3, g: 2, b: 1, // linear value per captured marble, by color
+  wProg: 5, gProg: 5, bProg: 5, // quadratic "nearing that color's threshold" bonus
+  eachProg: 6, // quadratic "nearing 3-of-each" bonus
+  exposurePenalty: 4, // ply-1 penalty for a placement that exposes a free capture
+  denialWeight: 0, // reward capturing colors the opponent is already advanced in (off by default)
+  balanceWeight: 0, // reward even progress across all 3 colors (off by default)
+  aggressionWeight: 0, // reward raw capture volume regardless of color (off by default)
+});
+
+function marbleValue(c, weights) {
+  let v = c.w * weights.w + c.g * weights.g + c.b * weights.b;
+  v += Math.pow(c.w / 4, 2) * weights.wProg;
+  v += Math.pow(c.g / 5, 2) * weights.gProg;
+  v += Math.pow(c.b / 6, 2) * weights.bProg;
   const each = Math.min(c.w, 3) + Math.min(c.g, 3) + Math.min(c.b, 3);
-  v += Math.pow(each / 9, 2) * 6;
+  v += Math.pow(each / 9, 2) * weights.eachProg;
   return v;
 }
 
+const WIN_THRESHOLDS = { w: 4, g: 5, b: 6 };
+
+// Reward MY captures of a color the OPPONENT is already advanced in - every
+// marble of that color I take is one the opponent can never have.
+function denialValue(mine, opp, weights) {
+  if (!weights.denialWeight) return 0;
+  let v = 0;
+  for (const c of ['w', 'g', 'b']) {
+    const oppProgress = opp[c] / WIN_THRESHOLDS[c];
+    v += mine[c] * oppProgress * oppProgress;
+  }
+  return v * weights.denialWeight;
+}
+
+// Reward even progress across all three colors (product is maximized, for a
+// fixed sum, when the three terms are equal) - a direct "3-of-each" push.
+function balanceValue(captured, weights) {
+  if (!weights.balanceWeight) return 0;
+  const w = Math.min(captured.w, 3), g = Math.min(captured.g, 3), b = Math.min(captured.b, 3);
+  return weights.balanceWeight * (w * g * b);
+}
+
+// Reward total marbles captured regardless of color - volume over selectivity.
+function aggressionValue(captured, weights) {
+  if (!weights.aggressionWeight) return 0;
+  return weights.aggressionWeight * (captured.w + captured.g + captured.b);
+}
+
 // Always from player 0's perspective; negamax flips sign based on state.turn.
-// Deliberately O(1): an earlier version used getLegalMoves().length as a
+// Deliberately cheap: an earlier version used getLegalMoves().length as a
 // mobility term, but on an open board that call is itself nearly as
 // expensive as generating every move (hundreds of placements x removal
 // choices). Calling it twice per node evaluated ate the entire search time
@@ -42,10 +85,16 @@ function marbleValue(c) {
 // Raw search depth is what catches tactics (like "they can just capture
 // that back") - a cheap eval that allows more depth beats a fancier one
 // that chokes the search.
-function absoluteEval(state) {
+function absoluteEval(state, weights) {
   if (state.winner === 0) return WIN_SCORE;
   if (state.winner === 1) return -WIN_SCORE;
-  return marbleValue(state.captured[0]) - marbleValue(state.captured[1]);
+  const c0 = state.captured[0];
+  const c1 = state.captured[1];
+  let score = marbleValue(c0, weights) - marbleValue(c1, weights);
+  score += denialValue(c0, c1, weights) - denialValue(c1, c0, weights);
+  score += balanceValue(c0, weights) - balanceValue(c1, weights);
+  score += aggressionValue(c0, weights) - aggressionValue(c1, weights);
+  return score;
 }
 
 class SearchAborted extends Error {}
@@ -71,16 +120,14 @@ function exposureRisk(state, atKey) {
   return risk;
 }
 
-const EXPOSURE_PENALTY = 4;
-
-function quickRank(state, moves) {
+function quickRank(state, moves, weights) {
   // One-ply static score for each candidate.
   return moves.map((move) => {
     const child = cloneState(state);
     applyMove(child, move);
     const sign = state.turn === 0 ? 1 : -1;
-    let rank = sign * absoluteEval(child);
-    if (move.type === 'place') rank -= EXPOSURE_PENALTY * exposureRisk(state, move.at);
+    let rank = sign * absoluteEval(child, weights);
+    if (move.type === 'place') rank -= weights.exposurePenalty * exposureRisk(state, move.at);
     return { move, rank };
   });
 }
@@ -102,17 +149,17 @@ function hexDist(keyA, keyB) {
 // sim per distinct `at`), then fan the survivors back out across their
 // real colors with a cheap (non-simulated) removal pick, instead of
 // simulating every raw combination.
-function pickCandidates(state, moves, limit) {
+function pickCandidates(state, moves, limit, weights) {
   if (moves.length <= limit) {
     // Cheap enough to rank exhaustively (and get full removal-choice
     // fidelity, which matters for endgame isolation tactics) - this is the
     // common case once the board has shrunk a bit.
-    const ranked = quickRank(state, moves);
+    const ranked = quickRank(state, moves, weights);
     ranked.sort((a, b) => b.rank - a.rank);
     return ranked.map((r) => r.move);
   }
   if (moves[0].type === 'capture') {
-    const ranked = quickRank(state, moves);
+    const ranked = quickRank(state, moves, weights);
     ranked.sort((a, b) => b.rank - a.rank);
     return ranked.slice(0, limit).map((r) => r.move);
   }
@@ -129,7 +176,7 @@ function pickCandidates(state, moves, limit) {
   }
 
   const reps = [...byAt.values()].map((g) => g.rep);
-  const ranked = quickRank(state, reps);
+  const ranked = quickRank(state, reps, weights);
   ranked.sort((a, b) => b.rank - a.rank);
   const topAts = ranked.slice(0, limit).map((r) => r.move.at);
 
@@ -153,10 +200,10 @@ function pickCandidates(state, moves, limit) {
   return out;
 }
 
-function negamax(state, depth, alpha, beta, maxBranch, deadline) {
+function negamax(state, depth, alpha, beta, maxBranch, deadline, weights) {
   if (Date.now() > deadline) throw new SearchAborted();
   if (state.winner != null) {
-    return state.turn === 0 ? absoluteEval(state) : -absoluteEval(state);
+    return state.turn === 0 ? absoluteEval(state, weights) : -absoluteEval(state, weights);
   }
   const moves = getLegalMoves(state, state.turn);
   if (moves.length === 0) {
@@ -165,16 +212,16 @@ function negamax(state, depth, alpha, beta, maxBranch, deadline) {
   }
   if (depth === 0) {
     const sign = state.turn === 0 ? 1 : -1;
-    return sign * absoluteEval(state);
+    return sign * absoluteEval(state, weights);
   }
 
-  const candidates = pickCandidates(state, moves, maxBranch);
+  const candidates = pickCandidates(state, moves, maxBranch, weights);
 
   let best = -Infinity;
   for (const move of candidates) {
     const child = cloneState(state);
     applyMove(child, move);
-    const val = -negamax(child, depth - 1, -beta, -alpha, maxBranch, deadline);
+    const val = -negamax(child, depth - 1, -beta, -alpha, maxBranch, deadline, weights);
     if (val > best) best = val;
     if (best > alpha) alpha = best;
     if (alpha >= beta) break;
@@ -216,7 +263,7 @@ function reduceBySymmetry(state, moves) {
   return { reps: groupList.map((g) => g[0]), groupList };
 }
 
-export function searchRootMoves(state, depth, maxBranch, deadline) {
+export function searchRootMoves(state, depth, maxBranch, deadline, weights = DEFAULT_WEIGHTS) {
   const moves = getLegalMoves(state, state.turn);
   const symmetry = reduceBySymmetry(state, moves);
 
@@ -235,11 +282,11 @@ export function searchRootMoves(state, depth, maxBranch, deadline) {
     // *reconstructs* new move objects, which would break the identity match
     // the expansion step below relies on to fan a score back out to a
     // representative's whole orbit.
-    const ranked = quickRank(state, symmetry.reps);
+    const ranked = quickRank(state, symmetry.reps, weights);
     ranked.sort((a, b) => b.rank - a.rank);
     candidates = ranked.slice(0, rootLimit).map((r) => r.move);
   } else {
-    candidates = pickCandidates(state, moves, rootLimit);
+    candidates = pickCandidates(state, moves, rootLimit, weights);
   }
 
   const results = [];
@@ -248,7 +295,7 @@ export function searchRootMoves(state, depth, maxBranch, deadline) {
   for (const move of candidates) {
     const child = cloneState(state);
     applyMove(child, move);
-    const val = -negamax(child, depth - 1, -beta, -alpha, maxBranch, deadline);
+    const val = -negamax(child, depth - 1, -beta, -alpha, maxBranch, deadline, weights);
     results.push({ move, score: val });
     if (val > alpha) alpha = val;
   }
@@ -267,9 +314,24 @@ export function searchRootMoves(state, depth, maxBranch, deadline) {
 
 function pickWeightedOrBest(scored, noise) {
   if (noise <= 0) {
-    let best = scored[0];
-    for (const s of scored) if (s.score > best.score) best = s;
-    return best.move;
+    // Early in the game almost every candidate ties exactly (nothing's been
+    // captured yet, so material is identical) - always breaking ties by
+    // whichever happened to come first in iteration order makes "noise-free"
+    // play fully deterministic turn after turn. That's not just a cosmetic
+    // "always plays the edge on move 1" artifact: it means two copies of the
+    // same noise=0 level replaying the same position produce byte-identical
+    // games forever, which silently invalidates any self-play sampling that
+    // assumes independent games (discovered when a 1000-game CI benchmark
+    // turned out to be ~20 unique games each replayed 50 times - a stable,
+    // uncontended CI runner has none of the timing jitter that accidentally
+    // provided variety when testing locally under CPU contention). Breaking
+    // ties uniformly at random fixes that without compromising "always plays
+    // a best move" - every tied candidate IS, by the search's own judgment,
+    // equally the best move.
+    let best = -Infinity;
+    for (const s of scored) if (s.score > best) best = s.score;
+    const ties = scored.filter((s) => s.score === best);
+    return ties[Math.floor(Math.random() * ties.length)].move;
   }
   let bestNoisy = -Infinity;
   let bestMove = scored[0].move;
@@ -283,11 +345,11 @@ function pickWeightedOrBest(scored, noise) {
   return bestMove;
 }
 
-// Returns the chosen move (synchronously; search is time-boxed so this stays
-// responsive). `level` is 1-5.
-export function getAIMove(state, level) {
-  const cfg = LEVELS[level];
-  if (!cfg) throw new Error(`Unknown AI level: ${level}`);
+// Same engine as getAIMove, but takes the search config (maxDepth,
+// maxBranch, timeMs, noise) directly instead of looking it up from the
+// fixed LEVELS table - lets experiments (scripts/lab/) use their own speed
+// profile without adding entries to the production difficulty list.
+export function getAIMoveWithConfig(state, cfg, weights = DEFAULT_WEIGHTS) {
   const legalMoves = getLegalMoves(state, state.turn);
   if (legalMoves.length === 0) return null;
   if (legalMoves.length === 1) return legalMoves[0];
@@ -300,7 +362,7 @@ export function getAIMove(state, level) {
   let bestScored = null;
   try {
     for (let depth = 1; depth <= cfg.maxDepth; depth++) {
-      const scored = searchRootMoves(state, depth, cfg.maxBranch, deadline);
+      const scored = searchRootMoves(state, depth, cfg.maxBranch, deadline, weights);
       bestScored = scored;
       // If we already found a forced win, no need to search deeper.
       if (scored.some((s) => s.score >= WIN_SCORE - 1000)) break;
@@ -313,6 +375,16 @@ export function getAIMove(state, level) {
     return legalMoves[Math.floor(Math.random() * legalMoves.length)];
   }
   return pickWeightedOrBest(bestScored, cfg.noise);
+}
+
+// Returns the chosen move (synchronously; search is time-boxed so this stays
+// responsive). `level` is 1-5. `weights` defaults to the production
+// evaluator; experiments (scripts/lab/) can pass their own without
+// affecting the 5 difficulty levels used by the actual game UI.
+export function getAIMove(state, level, weights = DEFAULT_WEIGHTS) {
+  const cfg = LEVELS[level];
+  if (!cfg) throw new Error(`Unknown AI level: ${level}`);
+  return getAIMoveWithConfig(state, cfg, weights);
 }
 
 export function getLevelName(level) {
