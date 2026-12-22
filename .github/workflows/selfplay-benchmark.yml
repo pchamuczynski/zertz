@@ -1,0 +1,77 @@
+name: Self-Play Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      total_games:
+        description: 'Total number of games to play'
+        default: '1000'
+      shards:
+        description: 'Number of parallel jobs to split the games across'
+        default: '20'
+      level:
+        description: 'AI level for both players (1-5)'
+        default: '5'
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      games_per_shard: ${{ steps.gen.outputs.games_per_shard }}
+    steps:
+      - id: gen
+        run: |
+          SHARDS=${{ inputs.shards }}
+          TOTAL=${{ inputs.total_games }}
+          GAMES_PER_SHARD=$(( (TOTAL + SHARDS - 1) / SHARDS ))
+          MATRIX=$(seq 0 $((SHARDS - 1)) | jq -R . | jq -s -c .)
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "games_per_shard=$GAMES_PER_SHARD" >> "$GITHUB_OUTPUT"
+
+  run-games:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Play games (shard ${{ matrix.shard }})
+        run: |
+          node scripts/selfplay.mjs \
+            --level=${{ inputs.level }} \
+            --games=${{ needs.plan.outputs.games_per_shard }} \
+            --shard=${{ matrix.shard }} \
+            --out=results-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selfplay-results-${{ matrix.shard }}
+          path: results-${{ matrix.shard }}.jsonl
+          retention-days: 14
+
+  summarize:
+    needs: run-games
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: selfplay-results-*
+          path: all-results
+          merge-multiple: true
+      - name: Analyze
+        run: node scripts/analyze.mjs all-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selfplay-summary
+          path: all-results
+          retention-days: 14

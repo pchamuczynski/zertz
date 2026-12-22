@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Zèrtz</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <h1>Zèrtz</h1>
+      <div class="controls">
+        <label>
+          AI level
+          <select id="aiLevel">
+            <option value="1">1 — Beginner</option>
+            <option value="2">2 — Easy</option>
+            <option value="3" selected>3 — Medium</option>
+            <option value="4">4 — Hard</option>
+            <option value="5">5 — Expert</option>
+          </select>
+        </label>
+        <label>
+          You play
+          <select id="humanSide">
+            <option value="0" selected>First</option>
+            <option value="1">Second</option>
+          </select>
+        </label>
+        <button id="newGameBtn">New Game</button>
+        <button id="undoBtn" title="Undo your last move">Undo</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel panel-left">
+        <section class="supply-panel">
+          <h2>Supply</h2>
+          <div class="marble-row" id="supplyRow"></div>
+          <p class="hint" id="placeHint">Drag a marble from Supply onto an open space on the board.</p>
+        </section>
+      </aside>
+
+      <section class="board-wrap">
+        <div class="status-bar">
+          <span id="turnStatus" class="turn-status"></span>
+          <span id="phaseStatus" class="phase-status"></span>
+        </div>
+        <svg id="board" class="board" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="board-actions">
+          <button id="stopCaptureBtn" class="hidden">Stop capturing</button>
+        </div>
+      </section>
+
+      <aside class="panel panel-right">
+        <section class="captured-panel" id="capturedPanel0">
+          <h2>You</h2>
+          <div class="marble-row" id="captured0Row"></div>
+          <div class="progress" id="progress0"></div>
+        </section>
+        <section class="captured-panel" id="capturedPanel1">
+          <h2>AI</h2>
+          <div class="marble-row" id="captured1Row"></div>
+          <div class="progress" id="progress1"></div>
+        </section>
+        <section class="log-panel">
+          <h2>Move log</h2>
+          <ol id="moveLog" class="move-log"></ol>
+        </section>
+      </aside>
+    </main>
+
+    <div id="winOverlay" class="win-overlay hidden">
+      <div class="win-card">
+        <h2 id="winTitle"></h2>
+        <p id="winDetail"></p>
+        <button id="winNewGameBtn">New Game</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
